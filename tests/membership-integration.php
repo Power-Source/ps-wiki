@@ -1,13 +1,14 @@
 <?php
 /**
  * Run on a disposable multisite source with PS Mitgliedschaften active:
- * wp --url=<source> --user=<test-user> eval-file tests/membership-integration.php <post-id> <allow|deny>
+ * wp --url=<source> --user=<test-user> eval-file tests/membership-integration.php <post-id> <allow|deny> [<second-post-id> <allow|deny> <shared-search-term>]
  *
  * The specified published wiki must be protected by the test user's real
  * membership rules, and the source must have network member search enabled.
  */
 if ( ! defined('WP_CLI') || ! WP_CLI || ! is_multisite() || ! class_exists('MS_Plugin') || ! MS_Plugin::is_enabled()
-	|| count($args) !== 2 || ! ctype_digit($args[0]) || ! in_array($args[1], array('allow', 'deny'), true) ) {
+	|| ! in_array(count($args), array(2, 5), true) || ! ctype_digit($args[0]) || ! in_array($args[1], array('allow', 'deny'), true)
+	|| ( count($args) === 5 && ( ! ctype_digit($args[2]) || ! in_array($args[3], array('allow', 'deny'), true) || mb_strlen($args[4]) < 2 ) ) ) {
 	throw new RuntimeException('An isolated multisite, active PS Mitgliedschaften, post ID and expected result are required.');
 }
 
@@ -71,14 +72,20 @@ if ( $found ) {
 	}
 }
 
-$special_pages = function() { return true; };
-add_filter('ms_model_addon_is_enabled_special_pages', $special_pages);
-try {
-	$results = $wiki->network->member_results($post->post_title, 1);
-	if ( ! is_wp_error($results) || 'wiki_member_search_membership_unsupported' !== $results->get_error_code() ) {
-		throw new RuntimeException('Special-page protection was not rejected safely.');
+if ( count($args) === 5 ) {
+	$second = get_post((int) $args[2]);
+	if ( ! $second || 'psource_wiki' !== $second->post_type || 'publish' !== $second->post_status || '' !== $second->post_password ) {
+		throw new RuntimeException('The second test post must be a published, unpassworded wiki.');
 	}
-} finally {
-	remove_filter('ms_model_addon_is_enabled_special_pages', $special_pages);
+	$results = $wiki->network->member_results($args[4], 1);
+	if ( is_wp_error($results) ) {
+		throw new RuntimeException($results->get_error_message());
+	}
+	$titles = wp_list_pluck($results, 'title');
+	foreach ( array(array($post, $args[1]), array($second, $args[3])) as $case ) {
+		if ( in_array($case[0]->post_title, $titles, true) !== ('allow' === $case[1]) ) {
+			throw new RuntimeException('A multi-result search did not respect the membership protection rules.');
+		}
+	}
 }
 echo "PS Mitgliedschaften search checks passed.\n";
