@@ -45,6 +45,13 @@ class Wiki_Admin_Page_Settings {
 						<span class="description"><?php esc_html_e('Erlaube die öffentliche Anzeige der Titel veröffentlichter, nicht passwortgeschützter Wikis dieser Website auf der zentralen Netzwerkwebsite. Nur aktivieren, wenn diese Titel für alle öffentlich sein dürfen. Leseschutz durch andere Plugins wird nicht vollständig erkannt.', 'ps-wiki'); ?></span>
 					</td>
 				</tr>
+				<tr valign="top">
+					<th scope="row"><label for="psource_wiki-network_member_search"><?php esc_html_e('Netzwerksuche für Mitglieder', 'ps-wiki'); ?></label></th>
+					<td>
+						<input type="checkbox" id="psource_wiki-network_member_search" name="wiki[network_member_search]" value="1" <?php checked($wiki->get_setting('network_member_search', 0), 1); ?> />
+						<span class="description"><?php esc_html_e('Erlaubt angemeldeten Website-Mitgliedern, veröffentlichte und private Wikis dieser Website über die zentrale Netzwerksuche zu finden. Bei netzwerkweitem PS-Mitgliedschaften-Schutz können auch berechtigte Netzwerkmitglieder ohne Website-Mitgliedschaft veröffentlichte Wikis finden. Andere Leseschutz-Plugins müssen read_post oder die Wiki-Suchabfrage prüfen. Für das Add-on für spezielle Seiten ist eine aktuelle Version von PS Mitgliedschaften erforderlich. Passwortgeschützte Wikis bleiben ausgeschlossen.', 'ps-wiki'); ?></span>
+					</td>
+				</tr>
 				<?php endif; ?>
 				<?php if ( ! function_exists('classicpress_version') ) : ?>
 				<tr valign="top">
@@ -167,6 +174,7 @@ class Wiki_Admin_Page_Settings {
 						}
 						if ( is_multisite() ) {
 							$wiki->settings['network_listing_public'] = isset($posted_wiki['network_listing_public']) ? 1 : 0;
+							$wiki->settings['network_member_search'] = isset($posted_wiki['network_member_search']) ? 1 : 0;
 						}
 						$wiki->settings = apply_filters('wiki_save_settings', $wiki->settings, $posted_wiki);
 						$wiki->settings = $wiki->network->preserve_locked($local_settings, $wiki->settings);

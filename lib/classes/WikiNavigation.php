@@ -116,12 +116,13 @@ class WikiNavigation {
 		$page = $this->page_number();
 		$posts = $this->scanned_posts($page);
 		$items = array();
+		$target_title = mb_strtolower($target->post_title);
 		foreach ( array_slice($posts, 0, self::PAGE_SIZE) as $post ) {
 			if ( $post->ID === $target->ID || ! $this->readable($post) ) {
 				continue;
 			}
 			foreach ( $this->titles($post->post_content) as $title ) {
-				if ( mb_strtolower($title) === mb_strtolower($target->post_title) ) {
+				if ( mb_strtolower($title) === $target_title ) {
 					$items[] = '<li>' . $this->link($post) . '</li>';
 					break;
 				}

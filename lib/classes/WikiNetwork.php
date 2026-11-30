@@ -11,6 +11,11 @@ class WikiNetwork {
 		add_action('admin_post_ps_wiki_network_setup', array($this, 'handle_setup'));
 		add_action('admin_post_ps_wiki_network_directory', array($this, 'save_directory'));
 		add_shortcode('ps_wiki_network', array($this, 'render_directory'));
+		add_shortcode('ps_wiki_member_search', array($this, 'render_member_search'));
+		add_action('wp_ajax_ps_wiki_member_sites', array($this, 'ajax_member_sites'));
+		add_action('wp_ajax_nopriv_ps_wiki_member_sites', array($this, 'ajax_member_login'));
+		add_action('wp_ajax_ps_wiki_member_query', array($this, 'ajax_member_query'));
+		add_action('wp_ajax_nopriv_ps_wiki_member_query', array($this, 'ajax_source_login'));
 	}
 
 	public function fields() {
@@ -127,6 +132,7 @@ class WikiNetwork {
 		echo '<input type="number" min="0" name="central_site" id="ps-wiki-central-site" value="' . (int) $central_site . '" />';
 		echo '<p>' . esc_html__('PS Multisite Index netzwerkweit aktivieren, den Beitragstyp psource_wiki zur Indizierung hinzufügen und den Index aufbauen. Anschließend auf der gewählten Website den Shortcode [ps_wiki_network] in eine Seite einfügen.', 'ps-wiki') . '</p>';
 		echo '<p>' . esc_html__('Wichtig: Andere Ausgaben des Indexers können eigene Leseschutzregeln umgehen. Deren Sichtbarkeit muss separat geprüft werden.', 'ps-wiki') . '</p>';
+		echo '<p>' . esc_html__('Für die separate Mitgliedersuche den Shortcode [ps_wiki_member_search] auf der gewählten Website einfügen. Jede Quell-Website muss die Suche ausdrücklich aktivieren und ihre Leseschutzregeln prüfen.', 'ps-wiki') . '</p>';
 		submit_button(__('Übersicht speichern', 'ps-wiki'), 'secondary');
 		echo '</form>';
 		echo '<hr /><h2>' . esc_html__('Bestehende Websites einrichten', 'ps-wiki') . '</h2>';
@@ -241,6 +247,301 @@ class WikiNetwork {
 			}
 		}
 		return true;
+	}
+
+	public function render_member_search() {
+		if ( ! is_multisite() || ! $this->is_network_active(get_current_network_id())
+			|| (int) get_network_option(get_current_network_id(), self::CENTRAL_SITE_OPTION, 0) !== get_current_blog_id() ) {
+			return '<p>' . esc_html__('Die Netzwerk-Wiki-Suche ist auf dieser Website nicht aktiviert.', 'ps-wiki') . '</p>';
+		}
+		wp_enqueue_script('ps-wiki-member-search', plugins_url('js/wiki-network-search.js', Wiki::get_instance()->plugin_dir . 'wiki.php'), array(), '1.0', true);
+		wp_localize_script('ps-wiki-member-search', 'PSWikiNetworkSearch', array(
+			'unavailable' => __('Die Suche ist nicht verfügbar.', 'ps-wiki'),
+			'loadingSite' => __('Die Quell-Website wird durchsucht …', 'ps-wiki'),
+			'found' => __('Gefundene Wiki-Seiten:', 'ps-wiki'),
+			'none' => __('In diesem Abschnitt wurden keine lesbaren Wiki-Seiten gefunden.', 'ps-wiki'),
+			'invalidLink' => __('Die Quell-Website hat einen ungültigen Link geliefert.', 'ps-wiki'),
+			'previousSection' => __('Vorheriger Abschnitt', 'ps-wiki'),
+			'nextSection' => __('Nächsten Abschnitt prüfen', 'ps-wiki'),
+			'sourceError' => __('Suche auf der Quell-Website:', 'ps-wiki'),
+			'loadingSites' => __('Websites werden ermittelt …', 'ps-wiki'),
+			'sitesFound' => __('Freigegebene Websites:', 'ps-wiki'),
+			'noSites' => __('In diesem Abschnitt sind keine Websites für die Suche freigegeben.', 'ps-wiki'),
+			'sitesNavigation' => __('Websites durchsuchen', 'ps-wiki'),
+			'previousSites' => __('Vorherige Websites', 'ps-wiki'),
+			'nextSites' => __('Weitere Websites', 'ps-wiki'),
+			'invalidQuery' => __('Der Suchbegriff muss zwischen 2 und 100 Zeichen lang sein.', 'ps-wiki'),
+		));
+		$id = wp_unique_id('ps-wiki-network-member-');
+		$html = '<div class="ps-wiki-member-search" data-endpoint="' . esc_url(admin_url('admin-ajax.php')) . '">';
+		$html .= '<form><label for="' . esc_attr($id) . '">' . esc_html__('Wikis im Netzwerk durchsuchen', 'ps-wiki') . '</label> ';
+		$html .= '<input id="' . esc_attr($id) . '" type="search" minlength="2" maxlength="100" required /> ';
+		$html .= '<button type="submit">' . esc_html__('Suchen', 'ps-wiki') . '</button></form>';
+		$html .= '<p>' . esc_html__('Nur angemeldete Mitglieder und ausdrücklich freigegebene Websites werden berücksichtigt. Jede Quell-Website prüft die Leserechte selbst.', 'ps-wiki') . '</p>';
+		$html .= '<noscript>' . esc_html__('Für diese Suche ist JavaScript erforderlich.', 'ps-wiki') . '</noscript>';
+		return $html . '<div class="ps-wiki-member-results" aria-live="polite"></div></div>';
+	}
+
+	public function member_sites($page) {
+		global $wpdb;
+		if ( ! is_multisite() || ! $this->is_network_active(get_current_network_id())
+			|| (int) get_network_option(get_current_network_id(), self::CENTRAL_SITE_OPTION, 0) !== get_current_blog_id() ) {
+			return new WP_Error('wiki_member_search_disabled', __('Die Netzwerk-Wiki-Suche ist hier nicht aktiviert.', 'ps-wiki'));
+		}
+		$user_id = get_current_user_id();
+		if ( ! $user_id ) {
+			return new WP_Error('wiki_member_login_required', __('Bitte melde dich für die Netzwerk-Wiki-Suche an.', 'ps-wiki'));
+		}
+		$args = array(
+			'network_id' => get_current_network_id(), 'number' => 21,
+			'offset' => (max(1, (int) $page) - 1) * 20,
+			'orderby' => 'id', 'order' => 'ASC',
+			'deleted' => 0, 'archived' => 0, 'spam' => 0, 'mature' => 0,
+		);
+		$network_member = $this->has_network_membership();
+		if ( is_wp_error($network_member) ) {
+			return $network_member;
+		}
+		if ( ! is_super_admin($user_id) && ! $network_member ) {
+			$blogs = get_blogs_of_user($user_id, true);
+			$ids = array_map('intval', array_keys($blogs));
+			if ( ! $ids ) {
+				return array('sites' => array(), 'more' => false);
+			}
+			$args['site__in'] = $ids;
+		}
+		$sites = get_sites($args);
+		if ( $wpdb->last_error ) {
+			error_log('PS Wiki: Member site query failed: ' . $wpdb->last_error);
+			return new WP_Error('wiki_member_sites_failed', __('Die Websites konnten nicht abgerufen werden.', 'ps-wiki'));
+		}
+		$results = array();
+		foreach ( array_slice($sites, 0, 20) as $site ) {
+			$site_id = (int) $site->blog_id;
+			$settings = (array) get_blog_option($site_id, 'wiki_settings', array());
+			if ( empty($settings['network_member_search']) || ( ! is_super_admin($user_id) && ! $network_member && ! is_user_member_of_blog($user_id, $site_id) ) ) {
+				continue;
+			}
+			$results[] = array(
+				'name' => get_blog_option($site_id, 'blogname'),
+				'endpoint' => get_admin_url($site_id, 'admin-ajax.php'),
+			);
+		}
+		return array('sites' => $results, 'more' => count($sites) > 20);
+	}
+
+	public function member_results($query, $page) {
+		global $wpdb;
+		if ( ! is_multisite() ) {
+			return new WP_Error('wiki_member_search_forbidden', __('Diese Website ist für die Netzwerk-Wiki-Suche nicht verfügbar.', 'ps-wiki'));
+		}
+		$site = get_site(get_current_blog_id());
+		$settings = (array) get_option('wiki_settings');
+		$user_id = get_current_user_id();
+		$network_member = $this->has_network_membership();
+		if ( is_wp_error($network_member) ) {
+			return $network_member;
+		}
+		if ( ! $site || $site->deleted || $site->archived || $site->spam || $site->mature
+			|| ! $this->is_network_active($site->network_id) || empty($settings['network_member_search'])
+			|| ! $user_id || ( ! is_super_admin($user_id) && ! $network_member && ! is_user_member_of_blog($user_id, $site->blog_id) ) ) {
+			return new WP_Error('wiki_member_search_forbidden', __('Diese Website ist für die Netzwerk-Wiki-Suche nicht verfügbar.', 'ps-wiki'));
+		}
+		if ( class_exists('MS_Plugin') && ( ! is_callable(array('MS_Plugin', 'is_enabled')) || MS_Plugin::is_enabled() ) ) {
+			if ( ! class_exists('MS_Model_Member') || ! class_exists('MS_Model_Addon')
+				|| ! is_callable(array('MS_Model_Member', 'get_current_member'))
+				|| ! is_callable(array('MS_Model_Addon', 'is_enabled'))
+				|| ! defined('MS_Model_Addon::ADDON_SPECIAL_PAGES')
+				|| ! did_action('ms_init_done') ) {
+				return new WP_Error('wiki_member_search_membership_unsupported', __('Die Leserechte von PS Mitgliedschaften können auf dieser Website nicht sicher geprüft werden.', 'ps-wiki'));
+			}
+			if ( MS_Model_Addon::is_enabled(MS_Model_Addon::ADDON_SPECIAL_PAGES)
+				&& ( ! class_exists('MS_Model_Membership') || ! method_exists('MS_Model_Membership', 'has_access_to_singular_post')
+					|| ! class_exists('MS_Rule_Special_Model') || ! method_exists('MS_Rule_Special_Model', 'has_access_for_singular_post') ) ) {
+				return new WP_Error('wiki_member_search_membership_unsupported', __('Für die Netzwerksuche mit speziellen Seiten muss PS Mitgliedschaften aktualisiert werden.', 'ps-wiki'));
+			}
+		}
+		$query = trim($query);
+		if ( mb_strlen($query) < 2 || mb_strlen($query) > 100 ) {
+			return new WP_Error('wiki_member_search_query', __('Der Suchbegriff muss zwischen 2 und 100 Zeichen lang sein.', 'ps-wiki'));
+		}
+		$posts = get_posts(array(
+			'post_type' => 'psource_wiki', 'post_status' => array('publish', 'private'),
+			'has_password' => false, 's' => $query, 'posts_per_page' => 30,
+			'paged' => min(10000, max(1, (int) $page)), 'orderby' => array('date' => 'DESC', 'ID' => 'DESC'),
+			'no_found_rows' => true, 'suppress_filters' => false,
+		));
+		if ( $wpdb->last_error ) {
+			error_log('PS Wiki: Member search query failed: ' . $wpdb->last_error);
+			return new WP_Error('wiki_member_query_failed', __('Die Quell-Website konnte nicht durchsucht werden.', 'ps-wiki'));
+		}
+		$items = array();
+		foreach ( $posts as $post ) {
+			$membership_access = $this->membership_can_read($post);
+			if ( is_wp_error($membership_access) ) {
+				return $membership_access;
+			}
+			$user = wp_get_current_user();
+			if ( $network_member && ! is_user_member_of_blog($user_id, $site->blog_id) && 'publish' === $post->post_status
+				&& ! array_key_exists('read', $user->allcaps) ) {
+				$user = clone $user;
+				$user->allcaps['read'] = true;
+			}
+			if ( '' === $post->post_password && $membership_access && $user->has_cap('read_post', $post->ID) ) {
+				$items[] = array('title' => $post->post_title, 'url' => get_permalink($post));
+			}
+		}
+		return $items;
+	}
+
+	private function has_network_membership() {
+		if ( ! get_current_user_id() || ! class_exists('MS_Plugin') ) {
+			return false;
+		}
+		if ( ! is_callable(array('MS_Plugin', 'is_enabled')) ) {
+			return new WP_Error('wiki_member_search_membership_unsupported', __('Die Leserechte von PS Mitgliedschaften können nicht sicher geprüft werden.', 'ps-wiki'));
+		}
+		if ( ! MS_Plugin::is_enabled() ) {
+			return false;
+		}
+		if ( ! is_callable(array('MS_Plugin', 'is_network_wide')) || ! class_exists('MS_Model_Member')
+			|| ! is_callable(array('MS_Model_Member', 'get_current_member')) || ! did_action('ms_init_done') ) {
+			return new WP_Error('wiki_member_search_membership_unsupported', __('Die Leserechte von PS Mitgliedschaften können nicht sicher geprüft werden.', 'ps-wiki'));
+		}
+		if ( ! MS_Plugin::is_network_wide() ) {
+			return false;
+		}
+		$member = MS_Model_Member::get_current_member();
+		if ( ! is_object($member) || ! is_array($member->subscriptions) ) {
+			return new WP_Error('wiki_member_search_membership_unsupported', __('Die Mitgliedschaft konnte nicht geprüft werden.', 'ps-wiki'));
+		}
+		foreach ( $member->subscriptions as $subscription ) {
+			$membership = $subscription->get_membership();
+			if ( ! $subscription->is_base() && $membership->active && $member->has_membership($subscription->membership_id) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private function membership_can_read($post) {
+		if ( ! class_exists('MS_Plugin') || ! MS_Plugin::is_enabled() ) {
+			return true;
+		}
+		$member = MS_Model_Member::get_current_member();
+		if ( ! is_object($member) ) {
+			return new WP_Error('wiki_member_search_membership_unsupported', __('Die Leserechte von PS Mitgliedschaften konnten nicht geprüft werden.', 'ps-wiki'));
+		}
+		if ( $member->is_normal_admin() ) {
+			return true;
+		}
+		if ( ! is_array($member->subscriptions) || ! $member->subscriptions ) {
+			return new WP_Error('wiki_member_search_membership_unsupported', __('Die Leserechte von PS Mitgliedschaften konnten nicht geprüft werden.', 'ps-wiki'));
+		}
+		$info = array('has_access' => null, 'is_admin' => false, 'memberships' => array(), 'url' => get_permalink($post));
+		foreach ( $member->subscriptions as $subscription ) {
+			if ( ! $member->has_membership($subscription->membership_id) ) {
+				continue;
+			}
+			if ( ! $subscription->is_base() ) {
+				$info['memberships'][] = $subscription->membership_id;
+			}
+			if ( true !== $info['has_access'] ) {
+				$membership = $subscription->get_membership();
+				$access = MS_Model_Addon::is_enabled(MS_Model_Addon::ADDON_SPECIAL_PAGES)
+					? $membership->has_access_to_singular_post($post->ID)
+					: $membership->has_access_to_current_page($post->ID);
+				if ( null !== $access ) {
+					$info['has_access'] = $access;
+				}
+			}
+		}
+		if ( null === $info['has_access'] ) {
+			$info['has_access'] = true;
+		}
+		if ( ! $info['memberships'] ) {
+			$info['memberships'][] = 0;
+		}
+		$info = apply_filters('ms_model_plugin_get_access_info', $info);
+		if ( ! is_array($info) || ! isset($info['has_access']) || ! is_bool($info['has_access']) ) {
+			return new WP_Error('wiki_member_search_membership_unsupported', __('Die Leserechte von PS Mitgliedschaften konnten nicht geprüft werden.', 'ps-wiki'));
+		}
+		return $info['has_access'];
+	}
+
+	public function ajax_member_sites() {
+		$this->member_no_cache();
+		$page = isset($_GET['page']) && is_scalar($_GET['page']) ? min(10000, max(1, absint($_GET['page']))) : 1;
+		$result = $this->member_sites($page);
+		if ( is_wp_error($result) ) {
+			wp_send_json_error($result->get_error_message(), 403);
+		}
+		wp_send_json_success($result);
+	}
+
+	public function ajax_member_login() {
+		$this->member_no_cache();
+		wp_send_json_error(__('Bitte melde dich für die Netzwerk-Wiki-Suche an.', 'ps-wiki'), 401);
+	}
+
+	private function source_cors() {
+		$this->member_no_cache();
+		if ( ! is_multisite() ) {
+			return false;
+		}
+		if ( empty($_SERVER['HTTP_ORIGIN']) ) {
+			return true;
+		}
+
+		$central_id = (int) get_network_option(get_current_network_id(), self::CENTRAL_SITE_OPTION, 0);
+		$central = $central_id ? get_site($central_id) : null;
+		if ( ! $central || (int) $central->network_id !== (int) get_current_network_id() || $central->deleted || $central->archived || $central->spam ) {
+			return false;
+		}
+		$url = wp_parse_url(get_home_url($central_id, '/'));
+		if ( empty($url['scheme']) || empty($url['host']) || ! in_array($url['scheme'], array('http', 'https'), true) ) {
+			return false;
+		}
+		$origin = $url['scheme'] . '://' . $url['host'] . (isset($url['port']) ? ':' . $url['port'] : '');
+		if ( ! hash_equals($origin, $_SERVER['HTTP_ORIGIN']) ) {
+			return false;
+		}
+		header('Access-Control-Allow-Origin: ' . $origin);
+		header('Access-Control-Allow-Credentials: true');
+		header('Vary: Origin', false);
+		return true;
+	}
+
+	private function member_no_cache() {
+		add_filter('nocache_headers', array($this, 'member_cache_headers'), PHP_INT_MAX);
+		nocache_headers();
+		header('Vary: Cookie', false);
+		header('X-Content-Type-Options: nosniff');
+	}
+
+	public function member_cache_headers($headers) {
+		$headers['Cache-Control'] = 'private, no-store, max-age=0';
+		return $headers;
+	}
+
+	public function ajax_member_query() {
+		if ( ! $this->source_cors() ) {
+			wp_send_json_error(__('Dieser Ursprung ist nicht zugelassen.', 'ps-wiki'), 403);
+		}
+		$query = isset($_GET['q']) && is_string($_GET['q']) ? sanitize_text_field(wp_unslash($_GET['q'])) : '';
+		$page = isset($_GET['page']) && is_scalar($_GET['page']) ? min(10000, max(1, absint($_GET['page']))) : 1;
+		$result = $this->member_results($query, $page);
+		if ( is_wp_error($result) ) {
+			wp_send_json_error($result->get_error_message(), 403);
+		}
+		wp_send_json_success($result);
+	}
+
+	public function ajax_source_login() {
+		if ( ! $this->source_cors() ) {
+			wp_send_json_error(__('Dieser Ursprung ist nicht zugelassen.', 'ps-wiki'), 403);
+		}
+		wp_send_json_error(__('Bitte melde dich auf der Quell-Website an.', 'ps-wiki'), 401);
 	}
 
 	public function setup_batch($network_id, $after, $limit = self::BATCH_SIZE) {

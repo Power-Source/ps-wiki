@@ -29,6 +29,7 @@ $original_query = $wp_query;
 $original_request = $_POST;
 $original_get = $_GET;
 $original_request_vars = $_REQUEST;
+$original_origin = isset($_SERVER['HTTP_ORIGIN']) ? $_SERVER['HTTP_ORIGIN'] : null;
 $original_settings = $wiki->settings;
 $original_cookie = isset($_COOKIE['psource_wiki_email']) ? $_COOKIE['psource_wiki_email'] : null;
 $test_id = 0;
@@ -41,6 +42,8 @@ $review_ids = array();
 $network_indexed_id = 0;
 $navigation_ids = array();
 $navigation_terms = array();
+$network_private_id = 0;
+$member_search_enabled = false;
 $directory_public = false;
 $messages = array();
 $mail_filter = function($result, $message) use (&$messages) {
@@ -71,6 +74,25 @@ $directory_settings_filter = function() use (&$directory_public, $original_setti
 	$settings = $original_settings;
 	$settings['network_listing_public'] = $directory_public ? 1 : 0;
 	return $settings;
+};
+$member_settings_filter = function() use (&$member_search_enabled, $original_settings) {
+	$settings = $original_settings;
+	$settings['network_member_search'] = $member_search_enabled ? 1 : 0;
+	return $settings;
+};
+$deny_member_read = function($caps, $cap, $user_id, $args) use (&$network_private_id) {
+	if ('read_post' === $cap && isset($args[0]) && (int) $args[0] === $network_private_id) {
+		return array('do_not_allow');
+	}
+	return $caps;
+};
+$filter_member_query = function($posts, $query) use (&$network_private_id) {
+	if ($query->get('s')) {
+		return array_values(array_filter($posts, function($post) use (&$network_private_id) {
+			return (int) $post->ID !== $network_private_id;
+		}));
+	}
+	return $posts;
 };
 $deny_public_read = function($caps, $cap, $user_id, $args) use (&$test_id) {
 	if ('read_post' === $cap && 0 === $user_id && isset($args[0]) && (int) $args[0] === $test_id) {
@@ -415,6 +437,57 @@ try {
 	remove_filter('map_meta_cap', $deny_public_read, 10);
 	wp_set_current_user($admins[0]);
 	$_GET = $original_get;
+	if (is_multisite()) {
+		$network_private_id = wp_insert_post(array(
+			'post_type' => 'psource_wiki', 'post_status' => 'private', 'post_author' => $admins[0],
+			'post_title' => $unique . ' Private', 'post_content' => $unique . ' private content',
+		), true);
+		ps_wiki_test_assert(! is_wp_error($network_private_id) && $network_private_id, 'Could not create a private network search test page.');
+		$navigation_ids[] = $network_private_id;
+		$network_plugins[plugin_basename($wiki->plugin_dir . 'wiki.php')] = time();
+		add_filter('pre_site_option_active_sitewide_plugins', $network_plugins_filter);
+		add_filter('pre_site_option_ps_wiki_central_site', $central_site_filter);
+		add_filter('pre_option_wiki_settings', $member_settings_filter);
+		ps_wiki_test_assert(is_wp_error($wiki->network->member_results($unique, 1)), 'A source site without opt-in was searchable.');
+		$member_search_enabled = true;
+		$sites = $wiki->network->member_sites(1);
+		ps_wiki_test_assert(! is_wp_error($sites) && in_array(admin_url('admin-ajax.php'), wp_list_pluck($sites['sites'], 'endpoint'), true), 'An opted-in member site was not discovered.');
+		$results = $wiki->network->member_results($unique, 1);
+		$titles = wp_list_pluck($results, 'title');
+		ps_wiki_test_assert(in_array($unique . ' Private', $titles, true) && in_array($unique . ' Source', $titles, true), 'An authorized member could not find a private or public wiki.');
+		ps_wiki_test_assert(! in_array($unique . ' Protected', $titles, true), 'A password-protected wiki was exposed.');
+		add_filter('map_meta_cap', $deny_member_read, 10, 4);
+		$denied_titles = wp_list_pluck($wiki->network->member_results($unique, 1), 'title');
+		ps_wiki_test_assert(! in_array($unique . ' Private', $denied_titles, true), 'A denied private wiki appeared in network search.');
+		remove_filter('map_meta_cap', $deny_member_read, 10);
+		add_filter('posts_results', $filter_member_query, 10, 2);
+		$filtered_titles = wp_list_pluck($wiki->network->member_results($unique, 1), 'title');
+		ps_wiki_test_assert(! in_array($unique . ' Private', $filtered_titles, true), 'A source-site query filter was ignored.');
+		remove_filter('posts_results', $filter_member_query, 10);
+		ps_wiki_test_assert(array() === $wiki->network->member_results($unique, 2), 'The source-site search repeated results from the previous page.');
+		ps_wiki_test_assert(is_wp_error($wiki->network->member_results('x', 1)), 'A search term shorter than two characters was accepted.');
+		$source_cors = new ReflectionMethod('WikiNetwork', 'source_cors');
+		$source_cors->setAccessible(true);
+		$central_url = wp_parse_url(home_url('/'));
+		$_SERVER['HTTP_ORIGIN'] = $central_url['scheme'] . '://' . $central_url['host'] . (isset($central_url['port']) ? ':' . $central_url['port'] : '');
+		ps_wiki_test_assert($source_cors->invoke($wiki->network), 'The configured central origin was rejected.');
+		$_SERVER['HTTP_ORIGIN'] = 'https://unauthorized.example.invalid';
+		ps_wiki_test_assert(! $source_cors->invoke($wiki->network), 'An unauthorized origin was allowed.');
+		unset($_SERVER['HTTP_ORIGIN']);
+		$outsider = new WP_User(0);
+		$outsider->ID = PHP_INT_MAX;
+		$outsider->allcaps = array('read' => true, 'read_private_wikis' => true);
+		$current_user = $outsider;
+		ps_wiki_test_assert(is_wp_error($wiki->network->member_results($unique, 1)), 'A nonmember could search the source site.');
+		wp_set_current_user(0);
+		ps_wiki_test_assert(is_wp_error($wiki->network->member_sites(1)) && is_wp_error($wiki->network->member_results($unique, 1)), 'Anonymous users could use member search.');
+		wp_set_current_user($admins[0]);
+		$member_search_enabled = false;
+		ps_wiki_test_assert(is_wp_error($wiki->network->member_results($unique, 1)), 'Disabling the source opt-in did not revoke search access.');
+		remove_filter('pre_site_option_active_sitewide_plugins', $network_plugins_filter);
+		remove_filter('pre_site_option_ps_wiki_central_site', $central_site_filter);
+		remove_filter('pre_option_wiki_settings', $member_settings_filter);
+	}
 	$settings_before_rest_test = $wiki->settings;
 	try {
 		$wiki->settings['block_editor_enabled'] = 1;
@@ -474,6 +547,7 @@ try {
 		remove_filter('pre_site_option_active_sitewide_plugins', $network_plugins_filter);
 		remove_filter('pre_site_option_ps_wiki_central_site', $central_site_filter);
 		remove_filter('pre_option_wiki_settings', $directory_settings_filter);
+		remove_filter('pre_option_wiki_settings', $member_settings_filter);
 		$wiki->settings = $original_settings;
 	}
 
@@ -513,6 +587,8 @@ try {
 	remove_filter('pre_option_wiki_settings', $directory_settings_filter);
 	remove_filter('pre_option_postindexer_active', $indexing_disabled_filter);
 	remove_filter('map_meta_cap', $deny_public_read, 10);
+	remove_filter('map_meta_cap', $deny_member_read, 10);
+	remove_filter('posts_results', $filter_member_query, 10);
 	if ($network_indexed_id) {
 		$wpdb->delete($wpdb->base_prefix . 'network_posts', array('BLOG_ID' => $blog_id, 'ID' => $network_indexed_id));
 	}
@@ -552,6 +628,11 @@ try {
 	$_POST = $original_request;
 	$_GET = $original_get;
 	$_REQUEST = $original_request_vars;
+	if (null === $original_origin) {
+		unset($_SERVER['HTTP_ORIGIN']);
+	} else {
+		$_SERVER['HTTP_ORIGIN'] = $original_origin;
+	}
 	if (null === $original_cookie) {
 		unset($_COOKIE['psource_wiki_email']);
 	} else {

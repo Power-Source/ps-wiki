@@ -127,6 +127,18 @@ Die Übersicht zeigt Titel und Links, keine Inhaltskopien. Über das Suchfeld la
 
 **Wichtig:** Aktiviere die Website-Freigabe nur, wenn wirklich alle betroffenen Titel öffentlich sichtbar sein dürfen. Leseschutz durch andere Plugins wird nicht vollständig erkannt, insbesondere wenn sie nur auf der Quell-Website aktiv sind. Auch andere Ausgaben von PS Multisite Index beachten die PS-Wiki-Freigabe nicht automatisch und müssen separat abgesichert werden. Die Titelsuche umfasst keine privaten, passwortgeschützten oder anderweitig zugriffsbeschränkten Inhalte und ist keine Volltextsuche oder automatische websiteübergreifende Verlinkung.
 
+#### Netzwerksuche für Mitglieder
+
+Für angemeldete Benutzer gibt es zusätzlich die getrennte Suche `[ps_wiki_member_search]`. Sie benötigt PS Wiki als Netzwerkaktivierung und die oben ausgewählte zentrale Website, aber keinen PS Multisite Index. Füge den Shortcode auf einer Seite der zentralen Website ein.
+
+Jede teilnehmende Website muss unter **Wikis → Wiki-Einstellungen → Netzwerksuche für Mitglieder** ausdrücklich zustimmen; standardmäßig ist die Funktion aus. Durchsucht werden Titel und Inhalte veröffentlichter und privater Wiki-Seiten. Angezeigt werden nur Titel und Links, keine Inhaltskopien. Passwortgeschützte Seiten sind ausgeschlossen.
+
+Die Suche fragt jede Quell-Website im Browser separat ab. Dort laufen die lokal aktivierten Plugins; die Website prüft Anmeldung, Mitgliedschaft und das Recht `read_post` für jeden Treffer. Netzwerkadministratoren sind auch ohne Mitgliedschaft zugelassen. Bei netzwerkweit aktiviertem Schutz von PS Mitgliedschaften können auch angemeldete Netzwerkmitglieder ohne WordPress-Mitgliedschaft auf der Quell-Website freigegebene veröffentlichte Wikis finden. Für private Wikis benötigen sie weiterhin die entsprechenden WordPress-Leserechte auf der Quell-Website. Treffer hängen von der jeweiligen Anmeldung auf der Quell-Website ab. Bei unterschiedlichen Domains können Browser Drittanbieter-Cookies blockieren; dann muss die Anmeldung beziehungsweise Cookie-Konfiguration für die Quell-Website geprüft werden. JavaScript und eine direkte Browser-Verbindung zu den Quell-Websites sind erforderlich.
+
+**Wichtig:** PS Mitgliedschaften wird für einzelne Quell-Websites und den netzwerkweiten Schutz berücksichtigt. Das Add-on **Spezielle Seiten schützen** benötigt eine Version von PS Mitgliedschaften, die die gezielte Prüfung einzelner Seiten unterstützt; bei älteren Versionen bleibt die Suche auf der betroffenen Website sicherheitshalber gesperrt. Bei weiteren Leseschutz-Plugins muss die jeweilige Regel über `read_post` oder die Wiki-Suchabfrage wirken. Manche Plugins schützen Inhalte ausschließlich beim regulären Seitenaufruf oder über andere Mechanismen; solche Regeln erkennt die Suchschnittstelle nicht automatisch. Im Zweifel die Freigabe ausgeschaltet lassen und die konkrete Plugin-Kombination prüfen. Die Freigabe der öffentlichen Netzwerkübersicht ist davon unabhängig.
+
+Es werden maximal 20 Websites gleichzeitig berücksichtigt und höchstens drei Quell-Websites parallel abgefragt. Pro Quell-Website wird in Abschnitten von 30 Kandidaten gesucht; ein Abschnitt kann wegen fehlender Leserechte leer sein, obwohl spätere Abschnitte Treffer enthalten. Die Schaltfläche **Nächsten Abschnitt prüfen** ist daher auch bei leeren Abschnitten verfügbar. Suchantworten dürfen nicht öffentlich zwischengespeichert werden; Cache-Plugins und Proxys müssen die AJAX-Endpunkte ausschließen.
+
 ## Integrationstests
 
 Auf einer **Testinstallation** mit aktiviertem Plugin und mindestens einem Administrator:

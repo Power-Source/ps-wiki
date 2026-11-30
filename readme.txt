@@ -113,6 +113,8 @@ Mit PS Wiki entscheidest Du selbst, wie Deine Community Inhalte erstellt, organi
 * Add: Optional getrenntes Freigaberecht mit Rollenwahl und Netzwerkvorgaben.
 * Add: Seitenbaum, Rückverweise, Übersicht fehlender Wiki-Links sowie Suche mit Kategorie- und Schlagwortfiltern und Titelvorschlägen.
 * Add: Titelsuche in der ausdrücklich öffentlichen Netzwerkübersicht.
+* Add: Optionale Mitgliedersuche auf freigegebenen Quell-Websites mit Anmeldung und Prüfung der jeweiligen Leserechte.
+* Fix: Die Mitgliedersuche berücksichtigt lokale und netzwerkweite Zugriffsregeln von PS Mitgliedschaften, einschließlich spezieller Seiten bei entsprechend aktueller Version.
 * Add: Optionaler WordPress-Blockeditor und REST-Zugang; ClassicPress behält den bisherigen Editor.
 * Fix: Neue Wiki-Entwürfe benötigen eine gültige Berechtigung und einen individuellen Formularnachweis; Gast-Erstellung eigenständiger Wikis ist jetzt standardmäßig deaktiviert und einstellbar.
 * Add: Handbuch und gezielte Integrationstests ergänzt.

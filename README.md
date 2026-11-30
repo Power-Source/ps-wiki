@@ -90,5 +90,5 @@ Mit PS Wiki entscheidest Du selbst, wie Deine Community Inhalte erstellt, organi
 
 Das [Handbuch für Nutzer und Administratoren](handbuch/README.md) erklärt die vorhandenen Funktionen mit Screenshots.
 
-Für Navigation und Suche stehen die Shortcodes `[ps_wiki_tree]`, `[ps_wiki_backlinks]`, `[ps_wiki_missing]` und `[ps_wiki_search]` zur Verfügung. Die optionale Netzwerkübersicht bietet eine Suche über ausdrücklich freigegebene öffentliche Wiki-Titel; geschützte Inhalte werden nicht unterstützt. Unter WordPress können Blockeditor und REST-API optional aktiviert werden.
+Für Navigation und Suche stehen die Shortcodes `[ps_wiki_tree]`, `[ps_wiki_backlinks]`, `[ps_wiki_missing]` und `[ps_wiki_search]` zur Verfügung. Die optionale Netzwerkübersicht bietet eine öffentliche Titelsuche; mit `[ps_wiki_member_search]` können angemeldete Mitglieder freigegebene Quell-Websites gesondert durchsuchen. Die Voraussetzungen und Grenzen des Leseschutzes erklärt das Handbuch. Unter WordPress können Blockeditor und REST-API optional aktiviert werden.
 
