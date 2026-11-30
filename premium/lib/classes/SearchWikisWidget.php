@@ -20,13 +20,7 @@ class SearchWikisWidget extends WP_Widget {
 		<?php echo $before_widget; ?>
 		<?php echo $before_title . $title . $after_title; ?>
 
-		<form role="search" method="get" id="searchform" action="<?php echo esc_url( home_url( '/' ) ); ?>" >
-			<div><label class="screen-reader-text" for="s"><?php _e('Search for:'); ?></label>
-				<input type="text" value="<?php echo get_search_query(); ?>" name="s" id="s" />
-				<input type="hidden" value="psource_wiki" name="post_type" id="post_type" />
-				<input type="submit" id="searchsubmit" value="<?php esc_attr_e('Suche', 'ps-wiki'); ?>" />
-			</div>
-		</form>
+		<?php echo Wiki::get_instance()->navigation->search_form(); ?>
 		<br />
 		<?php echo $after_widget; ?>
 		<?php

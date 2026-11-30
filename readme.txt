@@ -97,6 +97,26 @@ Mit PS Wiki entscheidest Du selbst, wie Deine Community Inhalte erstellt, organi
 
 == ChangeLog ==
 
+= Unveröffentlicht =
+* Fix: Abo-Abfragen und Abmeldelinks abgesichert; alte unsignierte Abmeldelinks sind nicht mehr gültig.
+* Fix: Wiki-Berechtigungen und Benachrichtigungseinstellungen beim Speichern überprüfen.
+* Fix: Frontend-Bearbeitung erhält den bestehenden Status, prüft Konflikte und meldet Speicherfehler.
+* Fix: Das Erstellen eines Wiki-Entwurfs löscht keine alten automatischen Entwürfe anderer Inhaltstypen.
+* Fix: Benachrichtigungen nur für tatsächliche Änderungen veröffentlichter, nicht passwortgeschützter Wikis versenden.
+* Fix: Breadcrumbs in der Reihenfolge der Wiki-Hierarchie anzeigen.
+* Change: Wiki-Verlinkung sucht gezielt nach den tatsächlich verwendeten Titeln.
+* Change: Einrichtung neuer Multisite-Websites verwendet den aktuellen Initialisierungshook.
+* Add: Optionaler Freigabeworkflow für Frontend-Änderungen veröffentlichter Wikis.
+* Add: Netzwerkvorgaben für Freigabe, automatische Verlinkung und Inhaltsverzeichnis mit optionaler Sperre.
+* Add: Schrittweise Einrichtung bestehender Websites nach Netzwerkaktivierung.
+* Add: Optionale öffentliche Wiki-Sammelübersicht mit PS Multisite Index und Zustimmung jeder Quell-Website.
+* Add: Optional getrenntes Freigaberecht mit Rollenwahl und Netzwerkvorgaben.
+* Add: Seitenbaum, Rückverweise, Übersicht fehlender Wiki-Links sowie Suche mit Kategorie- und Schlagwortfiltern und Titelvorschlägen.
+* Add: Titelsuche in der ausdrücklich öffentlichen Netzwerkübersicht.
+* Add: Optionaler WordPress-Blockeditor und REST-Zugang; ClassicPress behält den bisherigen Editor.
+* Fix: Neue Wiki-Entwürfe benötigen eine gültige Berechtigung und einen individuellen Formularnachweis; Gast-Erstellung eigenständiger Wikis ist jetzt standardmäßig deaktiviert und einstellbar.
+* Add: Handbuch und gezielte Integrationstests ergänzt.
+
 = 1.0.5 =
 * Change: Revisionsansicht im Frontend vollständig modernisiert und visuell überarbeitet
 * Change: Responsive Tabellen- und Kartenansicht für Desktop, Tablet und Mobilgeräte ergänzt

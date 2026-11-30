@@ -11,6 +11,9 @@ Text Domain: ps-wiki
 
 
 require_once dirname(__FILE__) . '/lib/classes/WikiNotifications.php';
+require_once dirname(__FILE__) . '/lib/classes/WikiReview.php';
+require_once dirname(__FILE__) . '/lib/classes/WikiNetwork.php';
+require_once dirname(__FILE__) . '/lib/classes/WikiNavigation.php';
 
 class Wiki {
     // ...existing code...
@@ -25,6 +28,11 @@ class Wiki {
      * Instanz der Benachrichtigungs-Klasse
      */
     var $notifications = null;
+	var $reviews = null;
+	var $network = null;
+	var $navigation = null;
+	var $last_review_id = 0;
+	var $last_draft_token = '';
 
 	/**
 	 * Bezieht sich auf unsere einzelne Instanz der Klasse
@@ -59,21 +67,30 @@ class Wiki {
 	   private function __construct() {
 		   $this->init_vars();
 		   $this->notifications = new WikiNotifications($this);
+		   $this->reviews = new WikiReview($this);
+		   $this->network = new WikiNetwork();
+		   $this->navigation = new WikiNavigation();
 		   add_action('init', array(&$this, 'init'));
+		   add_action('switch_blog', array($this, 'switch_blog'), 10, 3);
 		   add_action('init', array(&$this, 'maybe_flush_rewrites'), 999);
+		   add_action('template_redirect', array($this, 'prevent_editor_cache'), 0);
 		   //add_action('current_screen', function(){ echo get_current_screen()->id; });
-		   add_action('wpmu_new_blog', array(&$this, 'new_blog'), 10, 6);
+		   if ( function_exists('wp_initialize_site') ) {
+			   add_action('wp_initialize_site', array($this, 'initialize_site'), 20, 2);
+		   } else {
+			   add_action('wpmu_new_blog', array(&$this, 'new_blog'), 10, 6);
+		   }
 		   add_action('admin_print_styles-settings_page_wiki', array(&$this, 'admin_styles'));
 		   add_action('admin_print_scripts-settings_page_wiki', array(&$this, 'admin_scripts'));
 		   add_action('add_meta_boxes_psource_wiki', array(&$this, 'meta_boxes') );
 		   add_action('wp_insert_post', array(&$this, 'save_wiki_meta'), 10, 2 );
 		   add_action('widgets_init', array(&$this, 'widgets_init'));
-		   add_action('pre_post_update', array($this->notifications, 'send_notifications'), 50, 1);
+		   add_action('post_updated', array($this->notifications, 'send_notifications'), 50, 3);
 		   add_filter('the_content', array(&$this, 'theme'), 999);  //auf wirklich niedrige Priorität gesetzt. Wir möchten, dass dies nach allen anderen Filtern ausgeführt wird, da es sonst zu unerwünschten Ausgaben kommen kann.
 		   add_action('template_include', array(&$this, 'load_templates') );
 		   add_filter('name_save_pre', array(&$this, 'name_save'));
 		   add_filter('role_has_cap', array(&$this, 'role_has_cap'), 10, 3);
-		   add_filter('user_has_cap', array(&$this, 'user_has_cap'), 10, 3);
+		   add_filter('user_has_cap', array(&$this, 'user_has_cap'), 10, 4);
 		   add_filter('get_edit_post_link', array(&$this, 'get_edit_post_link'));
 		   add_filter('comments_open', array(&$this, 'comments_open'), 10, 1);
 		   add_filter('user_can_richedit', array(&$this, 'user_can_richedit'));
@@ -104,8 +121,30 @@ class Wiki {
 	 */
 
 	function new_blog( $blog_id, $user_id, $domain, $path, $site_id, $meta ) {
-		if ( is_plugin_active_for_network('ps-wiki/wiki.php') )
-		$this->setup_blog($blog_id);
+		if ( $this->network->is_network_active($site_id) ) {
+			$this->setup_blog($blog_id);
+		}
+	}
+
+	function initialize_site( $site, $args ) {
+		$active_plugins = get_network_option($site->network_id, 'active_sitewide_plugins', array());
+		if ( isset($active_plugins[plugin_basename(__FILE__)]) ) {
+			$this->setup_blog((int) $site->blog_id);
+		}
+	}
+
+	function switch_blog( $new_blog_id, $previous_blog_id, $context ) {
+		$this->settings = $this->network->effective((array) get_option('wiki_settings'));
+	}
+
+	function prevent_editor_cache() {
+		if ( (is_404() && 'psource_wiki' === get_query_var('post_type'))
+			|| (is_singular('psource_wiki') && isset($_GET['action']) && 'edit' === $_GET['action']) ) {
+			if ( ! defined('DONOTCACHEPAGE') ) {
+				define('DONOTCACHEPAGE', true);
+			}
+			nocache_headers();
+		}
 	}
 
 	/**
@@ -178,20 +217,17 @@ class Wiki {
 
 		if ( 'psource_wiki' != get_query_var('post_type') )
 			return $path;
-		$post_type_object = get_post_type_object( get_query_var('post_type') );
+		$filter_parts = explode( '_', current_filter() );
+		$type = reset( $filter_parts );
+		$file = basename( $path );
 
-		if (current_user_can($post_type_object->cap->publish_posts)) {
-			$type = reset( explode( '_', current_filter() ) );
-			$file = basename( $path );
+		if ( empty( $path ) || "$type.php" == $file ) {
+			// Eine spezifischere Vorlage wurde nicht gefunden, lade daher die Standardvorlage
+			$path = $this->plugin_dir . "default-templates/$type-psource_wiki.php";
+		}
 
-			if ( empty( $path ) || "$type.php" == $file ) {
-				// Eine spezifischere Vorlage wurde nicht gefunden, lade daher die Standardvorlage
-				$path = $this->plugin_dir . "default-templates/$type-psource_wiki.php";
-			}
-
-			if ( file_exists( get_stylesheet_directory() . "/$type-psource_wiki.php" ) ) {
-				$path = get_stylesheet_directory() . "/$type-psource_wiki.php";
-			}
+		if ( file_exists( get_stylesheet_directory() . "/$type-psource_wiki.php" ) ) {
+			$path = get_stylesheet_directory() . "/$type-psource_wiki.php";
 		}
 		return $path;
 	}
@@ -443,109 +479,89 @@ class Wiki {
 	 * @return int Post ID.
 	 */
 
+	function edit_fingerprint( $post ) {
+		return hash('sha256', serialize(array(
+			$post->post_modified_gmt,
+			$post->post_title,
+			$post->post_content,
+			$post->post_status,
+			$post->post_parent,
+			$post->post_password,
+		)));
+	}
+
+	function can_create_wiki( $parent_id, $user ) {
+		if ( $parent_id ) {
+			$parent = get_post($parent_id);
+			return $parent && 'psource_wiki' === $parent->post_type && 'auto-draft' !== $parent->post_status
+				&& user_can($user, 'edit_post', $parent_id);
+		}
+		return $this->get_setting('allow_guest_creation', 0) || user_can($user, 'edit_posts');
+	}
+
 	function edit_post( $post_data = null ) {
+		$this->last_review_id = 0;
 		if ( empty($post_data) )
 			$post_data = &$_POST;
-		$post_ID = (int) $post_data['post_ID'];
-
-		$ptype = get_post_type_object($post_data['post_type']);
-
-		if ( !current_user_can( $ptype->cap->edit_post, $post_ID ) ) {
-			if ( 'page' == $post_data['post_type'] )
-				wp_die( __('Du bist nicht berechtigt, diese Seite zu bearbeiten.', 'ps-wiki' ));
-			else
-				wp_die( __('Du bist nicht berechtigt, diesen Beitrag zu bearbeiten.', 'ps-wiki' ));
+		$post_ID = isset($post_data['post_ID']) ? absint($post_data['post_ID']) : 0;
+		$existing = get_post($post_ID);
+		if ( ! $existing || 'psource_wiki' !== $existing->post_type ) {
+			wp_die(__('Die Wiki-Seite wurde nicht gefunden.', 'ps-wiki'));
 		}
+		$ptype = get_post_type_object($existing->post_type);
 
-		// Autosave sollte nicht zu früh nach einem echten Save speichern
-		if ( 'autosave' == $post_data['action'] ) {
-			$post =& get_post( $post_ID );
-			$now = time();
-			$then = strtotime($post->post_date_gmt . ' +0000');
-			$delta = AUTOSAVE_INTERVAL / 2;
-
-			if ( ($now - $then) < $delta )
+		if ( 'auto-draft' === $existing->post_status ) {
+			$token = isset($post_data['wiki_draft_token']) && is_string($post_data['wiki_draft_token']) ? $post_data['wiki_draft_token'] : '';
+			$stored_token = get_post_meta($post_ID, '_ps_wiki_draft_token', true);
+			if ( ! $token || ! is_string($stored_token) || ! hash_equals($stored_token, hash('sha256', $token))
+				|| ! $this->can_create_wiki((int) $existing->post_parent, wp_get_current_user()) ) {
+				wp_die(__('Du bist nicht berechtigt, diesen Wiki-Entwurf zu bearbeiten.', 'ps-wiki'));
+			}
+			if ( isset($post_data['parent_id']) && absint($post_data['parent_id']) !== (int) $existing->post_parent ) {
+				wp_die(__('Das übergeordnete Wiki kann bei diesem Entwurf nicht geändert werden.', 'ps-wiki'));
+			}
+		} elseif ( ! current_user_can( $ptype->cap->edit_post, $post_ID ) ) {
+			wp_die(__('Du bist nicht berechtigt, diese Wiki-Seite zu bearbeiten.', 'ps-wiki'));
+		}
+		if ( ! isset($post_data['wiki_edit_fingerprint']) || ! is_string($post_data['wiki_edit_fingerprint'])
+			|| ! hash_equals($this->edit_fingerprint($existing), $post_data['wiki_edit_fingerprint']) || $this->check_post_lock($post_ID) ) {
+			wp_die(__('Diese Wiki-Seite wurde zwischenzeitlich geändert oder wird gerade bearbeitet. Bitte kopiere deine Änderungen und lade die Seite erneut.', 'ps-wiki'));
+		}
+		if ( ! isset($post_data['post_title'], $post_data['content']) || ! is_string($post_data['post_title']) || ! is_string($post_data['content']) ) {
+			wp_die(__('Titel oder Inhalt der Wiki-Seite fehlen.', 'ps-wiki'));
+		}
+		if ( 'publish' === $existing->post_status && $this->get_setting('review_edits', 0) ) {
+			$summary = isset($post_data['wiki_change_summary']) && is_string($post_data['wiki_change_summary']) ? sanitize_text_field(wp_unslash($post_data['wiki_change_summary'])) : '';
+			$review_id = $this->reviews->submit($existing, $post_data['post_title'], $post_data['content'], $summary);
+			if ( is_wp_error($review_id) ) {
+				wp_die(esc_html($review_id->get_error_message()));
+			}
+			$this->last_review_id = $review_id;
 			return $post_ID;
 		}
-
-		$post_data = $this->_translate_postdata( true, $post_data );
-		$post_data['post_status'] = 'publish';
-
-		if ( is_wp_error($post_data) )
-			wp_die( $post_data->get_error_message() );
-
-		if ( 'autosave' != $post_data['action']	 && 'auto-draft' == $post_data['post_status'] )
-			$post_data['post_status'] = 'draft';
-
-		if ( isset($post_data['visibility']) ) {
-			switch ( $post_data['visibility'] ) {
-			case 'public' :
-				$post_data['post_password'] = '';
-				break;
-			case 'password' :
-				unset( $post_data['sticky'] );
-				break;
-			case 'private' :
-				$post_data['post_status'] = 'private';
-				$post_data['post_password'] = '';
-				unset( $post_data['sticky'] );
-				break;
-			}
+		$parent_id = $existing->post_parent;
+		$status = $existing->post_status;
+		if ( 'auto-draft' === $status ) {
+			$status = current_user_can($ptype->cap->publish_posts) ? 'publish' : 'pending';
 		}
-
-		// Beitragsformate
-		if ( current_theme_supports( 'post-formats' ) && isset( $post_data['post_format'] ) ) {
-			$formats = get_theme_support( 'post-formats' );
-			if ( is_array( $formats ) ) {
-				$formats = $formats[0];
-
-				if ( in_array( $post_data['post_format'], $formats ) ) {
-					set_post_format( $post_ID, $post_data['post_format'] );
-				} elseif ( '0' == $post_data['post_format'] ) {
-					set_post_format( $post_ID, false );
-				}
-			}
+		$result = wp_update_post(array(
+			'ID' => $post_ID,
+			'post_title' => $post_data['post_title'],
+			'post_content' => $post_data['content'],
+			'post_parent' => $parent_id,
+			'post_status' => $status,
+		), true);
+		if ( is_wp_error($result) ) {
+			wp_die(esc_html($result->get_error_message()));
 		}
-
-		// Meta-Zeug
-		if ( isset($post_data['meta']) && $post_data['meta'] ) {
-			foreach ( $post_data['meta'] as $key => $value ) {
-				if ( !$meta = get_post_meta_by_id( $key ) )
-					continue;
-				if ( $meta->post_id != $post_ID )
-					continue;
-				update_meta( $key, $value['key'], $value['value'] );
-			}
+		if ( ! $result ) {
+			wp_die(__('Die Wiki-Seite konnte nicht gespeichert werden.', 'ps-wiki'));
 		}
-
-		if ( isset($post_data['deletemeta']) && $post_data['deletemeta'] ) {
-			foreach ( $post_data['deletemeta'] as $key => $value ) {
-				if ( !$meta = get_post_meta_by_id( $key ) )
-					continue;
-				if ( $meta->post_id != $post_ID )
-					continue;
-				delete_meta( $key );
-			}
+		if ( 'auto-draft' === $existing->post_status && ! delete_post_meta($post_ID, '_ps_wiki_draft_token') ) {
+			error_log('PS Wiki: Could not remove the temporary draft token for ' . (int) $post_ID);
 		}
-
-		// add_meta( $post_ID );
-		update_post_meta( $post_ID, '_edit_last', $GLOBALS['current_user']->ID );
-		wp_update_post( $post_data );
-
-		// Vereinigt alle verwaisten Anhänge wieder mit ihren Eltern
-		if ( !$draft_ids = get_user_option( 'autosave_draft_ids' ) )
-			$draft_ids = array();
-		if ( $draft_temp_id = (int) array_search( $post_ID, $draft_ids ) )
-			_relocate_children( $draft_temp_id, $post_ID );
-
-		$this->set_post_lock( $post_ID, $GLOBALS['current_user']->ID );
-
-		if ( current_user_can( $ptype->cap->edit_others_posts ) ) {
-			if ( ! empty( $post_data['sticky'] ) )
-				stick_post( $post_ID );
-			else
-				unstick_post( $post_ID );
-		}
+		update_post_meta( $post_ID, '_edit_last', get_current_user_id() );
+		$this->set_post_lock( $post_ID );
 		return $post_ID;
 	}
 
@@ -571,6 +587,9 @@ class Wiki {
 
 			if ( isset($_GET['restored']) ) {
 				$new_content .= '<div class="psource_wiki_message">' . __('Revision erfolgreich wiederhergestellt', 'ps-wiki') . ' <a class="dismiss" href="#">x</a></div>';
+			}
+			if ( isset($_GET['wiki_review']) && 'submitted' === $_GET['wiki_review'] ) {
+				$new_content .= '<div class="psource_wiki_message">' . esc_html__('Deine Änderung wurde zur Prüfung eingereicht und ist noch nicht veröffentlicht.', 'ps-wiki') . '</div>';
 			}
 			$new_content .= '<div class="psource_wiki_tabs psource_wiki_tabs_top">' . $this->tabs() . '<div class="psource_wiki_clear"></div></div>';
 			// Autolink nur wenn Option aktiv
@@ -616,6 +635,10 @@ class Wiki {
 
 		switch ($action) {
 			case 'discussion':
+				break;
+			case 'backlinks':
+				$new_content .= '<h2>' . esc_html__('Was verlinkt hierhin?', 'ps-wiki') . '</h2>';
+				$new_content .= $this->navigation->backlinks(array('id' => $post->ID));
 				break;
 			case 'edit':
 				set_include_path(get_include_path().PATH_SEPARATOR.ABSPATH.'wp-admin');
@@ -793,15 +816,16 @@ class Wiki {
 				break;
 			default:
 				$top = "";
-				$crumbs = array('<a href="'.home_url($this->settings['slug']).'" class="psource_wiki_crumbs">'.$this->settings['wiki_name'].'</a>');
+				$crumbs = array('<a href="'.esc_url(home_url($this->settings['slug'])).'" class="psource_wiki_crumbs">'.esc_html($this->settings['wiki_name']).'</a>');
 
-				foreach($post->ancestors as $parent_pid) {
+				foreach(array_reverse(get_post_ancestors($post)) as $parent_pid) {
 					$parent_post = get_post($parent_pid);
-					$crumbs[] = '<a href="'.get_permalink($parent_pid).'" class="psource_wiki_crumbs">'.$parent_post->post_title.'</a>';
+					if ( $parent_post ) {
+						$crumbs[] = '<a href="'.esc_url(get_permalink($parent_pid)).'" class="psource_wiki_crumbs">'.esc_html($parent_post->post_title).'</a>';
+					}
 				}
 
-				$crumbs[] = '<span class="psource_wiki_crumbs">'.$post->post_title.'</span>';
-				sort($crumbs);
+				$crumbs[] = '<span class="psource_wiki_crumbs">'.esc_html($post->post_title).'</span>';
 				$top .= join(get_option("psource_meta_seperator", " > "), $crumbs);
 				$taxonomy = "";
 
@@ -846,19 +870,19 @@ class Wiki {
 
 				$notification_meta = get_post_meta($post->ID, 'psource_wiki_email_notification', true);
 
-				if ( $notification_meta == 'enabled' && !$this->is_subscribed() ) {
+				if ( $notification_meta == 'enabled' && '' === $post->post_password && !$this->is_subscribed() ) {
 					if (is_user_logged_in()) {
 						$bottom .= '<div class="psource_wiki-subscribe"><a href="'.wp_nonce_url(add_query_arg(array('post_id' => $post->ID, 'subscribe' => 1)), "wiki-subscribe-wiki_$post->ID" ).'">'.__('Benachrichtige mich über Änderungen', 'ps-wiki').'</a></div>';
 					} else {
-						if (!empty($_COOKIE['psource_wiki_email'])) {
-							$user_email = $_COOKIE['psource_wiki_email'];
+						if (!empty($_COOKIE['psource_wiki_email']) && is_string($_COOKIE['psource_wiki_email'])) {
+							$user_email = wp_unslash($_COOKIE['psource_wiki_email']);
 						} else {
 							$user_email = "";
 						}
 
 						$bottom .= '<div class="psource_wiki-subscribe">'.
 						'<form action="" method="post">'.
-						'<label>'.__('E-mail', 'ps-wiki').': <input type="text" name="email" id="email" value="'.$user_email.'" /></label> &nbsp;'.
+						'<label>'.__('E-mail', 'ps-wiki').': <input type="email" name="email" id="email" value="'.esc_attr($user_email).'" /></label> &nbsp;'.
 						'<input type="hidden" name="post_id" id="post_id" value="'.$post->ID.'" />'.
 						'<input type="submit" name="subscribe" id="subscribe" value="'.__('Benachrichtige mich über Änderungen', 'ps-wiki').'" />'.
 						'<input type="hidden" name="_wpnonce" id="_wpnonce" value="'.wp_create_nonce("wiki-subscribe-wiki_$post->ID").'" />'.
@@ -900,7 +924,7 @@ class Wiki {
 	 * @return object stdClass-Objekt, das alle standardmäßigen Beitragsdaten als Attribute enthält
 	 */
 	function get_default_post_to_edit( $post_type = 'post', $create_in_db = false, $parent_id = 0 ) {
-		global $wpdb;
+		$this->last_draft_token = '';
 		$post_title = '';
 
 		if ( !empty( $_REQUEST['post_title'] ) )
@@ -917,21 +941,31 @@ class Wiki {
 			$post_excerpt = esc_html( stripslashes( $_REQUEST['excerpt'] ));
 
 		if ( $create_in_db ) {
-			// Bereinigt alte automatische Entwürfe, die älter als 7 Tage sind
-			$old_posts = $wpdb->get_col( "SELECT ID FROM $wpdb->posts WHERE post_status = 'auto-draft' AND DATE_SUB( NOW(), INTERVAL 7 DAY ) > post_date" );
-			foreach ( (array) $old_posts as $delete )
-
-			wp_delete_post( $delete, true ); // Löschen erzwingen
-
-			$post_id = wp_insert_post( array( 'post_parent' => $parent_id, 'post_title' => __( 'Automatischer Entwurf', 'ps-wiki' ), 'post_type' => $post_type, 'post_status' => 'auto-draft' ) );
+			if ( 'psource_wiki' !== $post_type || ! $this->can_create_wiki((int) $parent_id, wp_get_current_user()) ) {
+				wp_die(__('Du bist nicht berechtigt, hier ein neues Wiki zu erstellen.', 'ps-wiki'));
+			}
+			$post_id = wp_insert_post( array( 'post_parent' => $parent_id, 'post_title' => __( 'Automatischer Entwurf', 'ps-wiki' ), 'post_type' => $post_type, 'post_status' => 'auto-draft' ), true );
+			if ( is_wp_error($post_id) || ! $post_id ) {
+				wp_die(__('Der Wiki-Entwurf konnte nicht erstellt werden.', 'ps-wiki'));
+			}
 			$post = get_post( $post_id );
+			$this->last_draft_token = wp_generate_password(48, false, false);
+			if ( ! add_post_meta($post_id, '_ps_wiki_draft_token', hash('sha256', $this->last_draft_token), true) ) {
+				$this->last_draft_token = '';
+				if ( ! wp_delete_post($post_id, true) ) {
+					error_log('PS Wiki: Could not remove incomplete draft ' . (int) $post_id);
+				}
+				wp_die(__('Der Wiki-Entwurf konnte nicht abgesichert werden.', 'ps-wiki'));
+			}
 
 			if ( current_theme_supports( 'post-formats' ) && post_type_supports( $post->post_type, 'post-formats' ) && get_option( 'default_post_format' ) )
 			set_post_format( $post, get_option( 'default_post_format' ) );
 
 			// Wiki-Privilegien kopieren
-			$privileges = get_post_meta($post->post_parent, 'psource_wiki_privileges');
-			update_post_meta($post->ID, 'psource_wiki_privileges', $privileges[0]);
+			$privileges = get_post_meta($post->post_parent, 'psource_wiki_privileges', true);
+			if ( is_array($privileges) ) {
+				update_post_meta($post->ID, 'psource_wiki_privileges', $privileges);
+			}
 		} else {
 			$post->ID = 0;
 			$post->post_author = '';
@@ -1045,16 +1079,8 @@ class Wiki {
 	function new_wiki_form() {
 		global $wp_version, $wp_query, $edit_post, $post_id, $post_ID;
 
-		echo '<div class="psource_wiki psource_wiki_single">';
-		echo '<div class="psource_wiki_tabs psource_wiki_tabs_top"><div class="psource_wiki_clear"></div></div>';
-		echo '<h3>'.__('BEARBEITEN', 'ps-wiki').'</h3>';
-		echo	'<form action="" method="post">';
-
-		$edit_post = $this->get_default_post_to_edit(get_query_var('post_type'), true, 0);
-		$post_id = $edit_post->ID;
-		$post_ID = $post_id;
-
 		$slug_parts = preg_split('/\//', $wp_query->query_vars['psource_wiki']);
+		$parent_post = null;
 
 		if (count($slug_parts) > 1) {
 			for ($i=count($slug_parts)-1; $i>=0; $i--) {
@@ -1063,14 +1089,29 @@ class Wiki {
 					break;
 				}
 			}
-			$parent_post = $parent_post[0];
+			$parent_post = !empty($parent_post) ? $parent_post[0] : null;
+		}
+		$parent_id = $parent_post ? (int) $parent_post->ID : 0;
+		if ( ! $this->can_create_wiki($parent_id, wp_get_current_user()) ) {
+			echo '<p>' . esc_html__('Du bist nicht berechtigt, hier ein neues Wiki zu erstellen.', 'ps-wiki') . '</p>';
+			return '';
 		}
 
-		echo	'<input type="hidden" name="parent_id" id="parent_id" value="'.$parent_post->ID.'" />';
+		echo '<div class="psource_wiki psource_wiki_single">';
+		echo '<div class="psource_wiki_tabs psource_wiki_tabs_top"><div class="psource_wiki_clear"></div></div>';
+		echo '<h3>'.__('BEARBEITEN', 'ps-wiki').'</h3>';
+		echo '<form action="" method="post">';
+		$edit_post = $this->get_default_post_to_edit(get_query_var('post_type'), true, $parent_id);
+		$post_id = $edit_post->ID;
+		$post_ID = $post_id;
+
+		echo	'<input type="hidden" name="parent_id" id="parent_id" value="'.$parent_id.'" />';
+		echo	'<input type="hidden" name="wiki_draft_token" value="'.esc_attr($this->last_draft_token).'" />';
 		echo	'<input type="hidden" name="original_publish" id="original_publish" value="Publish" />';
 		echo	'<input type="hidden" name="publish" id="publish" value="Publish" />';
 		echo	'<input type="hidden" name="post_type" id="post_type" value="'.$edit_post->post_type.'" />';
 		echo	'<input type="hidden" name="post_ID" id="wiki_id" value="'.$edit_post->ID.'" />';
+		echo	'<input type="hidden" name="wiki_edit_fingerprint" value="'.esc_attr($this->edit_fingerprint(get_post($edit_post->ID))).'" />';
 		echo	'<input type="hidden" name="post_status" id="wiki_id" value="published" />';
 		echo	'<input type="hidden" name="comment_status" id="comment_status" value="open" />';
 		echo	'<input type="hidden" name="action" id="wiki_action" value="editpost" />';
@@ -1101,7 +1142,7 @@ class Wiki {
 	function get_edit_form($showheader = false) {
 		global $post, $wp_version, $edit_post, $post_id, $post_ID;
 
-		if ( !current_user_can('edit_wiki', $post->ID) && !current_user_can('edit_wikis', $post->ID) && !current_user_can('edit_others_wikis', $post->ID) && !current_user_can('edit_published_wikis', $post->ID) ) {
+		if ( ! current_user_can('edit_post', $post->ID) ) {
 			return __('Du hast keine Berechtigung zum Anzeigen dieser Seite.', 'ps-wiki');
 		}
 
@@ -1123,6 +1164,7 @@ class Wiki {
 		if (isset($_REQUEST['eaction']) && $_REQUEST['eaction'] == 'create') {
 			$edit_post = $this->get_default_post_to_edit($post->post_type, true, $post->ID);
 			$return .=	 '<input type="hidden" name="parent_id" id="parent_id" value="'.$post->ID.'" />';
+			$return .=	 '<input type="hidden" name="wiki_draft_token" value="'.esc_attr($this->last_draft_token).'" />';
 			$return .=	 '<input type="hidden" name="original_publish" id="original_publish" value="Publish" />';
 			$return .=	 '<input type="hidden" name="publish" id="publish" value="Publish" />';
 		} else {
@@ -1136,6 +1178,7 @@ class Wiki {
 
 		$return .=	'<input type="hidden" name="post_type" id="post_type" value="'.$edit_post->post_type.'" />';
 		$return .=	'<input type="hidden" name="post_ID" id="wiki_id" value="'.$edit_post->ID.'" />';
+		$return .=	'<input type="hidden" name="wiki_edit_fingerprint" value="'.esc_attr($this->edit_fingerprint(get_post($edit_post->ID))).'" />';
 
 		if ( 'private' == $edit_post->post_status ) {
 				$edit_post->post_password = '';
@@ -1153,7 +1196,7 @@ class Wiki {
 		$return .= '<input type="hidden" name="visibility" id="wiki_visibility" value="'.$visibility.'" />';
 		$return .= '<input type="hidden" name="comment_status" id="comment_status" value="'.$edit_post->comment_status.'" />';
 		$return .= '<input type="hidden" name="action" id="wiki_action" value="editpost" />';
-		$return .= '<div><input type="text" name="post_title" id="wiki_title" value="'.$edit_post->post_title.'" class="psource_wiki_title" size="30" /></div>';
+		$return .= '<div><input type="text" name="post_title" id="wiki_title" value="'.esc_attr($edit_post->post_title).'" class="psource_wiki_title" size="30" /></div>';
 		$return .= '<div>';
 
 		if ( @ob_start() ) {
@@ -1173,7 +1216,12 @@ class Wiki {
 		$return .= '</div>';
 		$return .= '<input type="hidden" name="_wpnonce" id="_wpnonce" value="'.wp_create_nonce("wiki-editpost_{$edit_post->ID}").'" />';
 
-		if (is_user_logged_in()) {
+		$review_required = 'publish' === get_post_status($edit_post->ID) && $this->get_setting('review_edits', 0);
+		if ( $review_required ) {
+			$return .= '<p><label for="wiki_change_summary">'.esc_html__('Änderungszusammenfassung', 'ps-wiki').'</label><br />';
+			$return .= '<input type="text" name="wiki_change_summary" id="wiki_change_summary" maxlength="255" class="widefat" /></p>';
+			$return .= '<p>'.esc_html__('Deine Änderung wird vor der Veröffentlichung geprüft. Kategorien, Benachrichtigungen und Berechtigungen können dabei nicht geändert werden.', 'ps-wiki').'</p>';
+		} elseif (is_user_logged_in()) {
 			$return .= $this->get_meta_form(true);
 		}
 
@@ -1222,6 +1270,7 @@ class Wiki {
 		$classes['page'] = array('psource_wiki_link_page');
 		$classes['discussion'] = array('psource_wiki_link_discussion');
 		$classes['history'] = array('psource_wiki_link_history');
+		$classes['backlinks'] = array('psource_wiki_link_backlinks');
 		$classes['edit'] = array('psource_wiki_link_edit');
 		$classes['advanced_edit'] = array('psource_wiki_link_advanced_edit');
 		$classes['create'] = array('psource_wiki_link_create');
@@ -1243,6 +1292,9 @@ class Wiki {
 				case 'history':
 					$classes['history'][] = 'current';
 					break;
+				case 'backlinks':
+					$classes['backlinks'][] = 'current';
+					break;
 				case 'edit':
 					if (isset($_REQUEST['eaction']) && $_REQUEST['eaction'] == 'create')
 					$classes['create'][] = 'current';
@@ -1260,6 +1312,7 @@ class Wiki {
 		}
 
 		$tabs .= '<li class="'.join(' ', $classes['history']).'" ><a href="' . add_query_arg('action', 'history', $permalink) . '">' . __('Verlauf', 'ps-wiki') . '</a></li>';
+		$tabs .= '<li class="'.join(' ', $classes['backlinks']).'"><a href="' . esc_url(add_query_arg('action', 'backlinks', $permalink)) . '">' . esc_html__('Rückverweise', 'ps-wiki') . '</a></li>';
 		$tabs .= '</ul>';
 
 		$post_type_object = get_post_type_object( get_query_var('post_type') );
@@ -1424,13 +1477,17 @@ class Wiki {
 		return $content;
 	}
 
-	function user_has_cap( $allcaps, $caps = null, $args = null ) {
-		global $current_user, $blog_id, $post;
+	function user_has_cap( $allcaps, $caps = null, $args = null, $user = null ) {
+		global $blog_id, $post;
+
+		if ( ! $user || ! is_array($caps) ) {
+			return $allcaps;
+		}
 
 		$capable = false;
 
 		if (preg_match('/(_wiki|_wikis)/i', join(',', $caps )) > 0) {
-			if (in_array('administrator', $current_user->roles) || is_super_admin()) {
+			if (in_array('administrator', $user->roles) || ($user->ID && is_super_admin($user->ID))) {
 
 				foreach ($caps as $cap) {
 					$allcaps[$cap] = 1;
@@ -1441,6 +1498,8 @@ class Wiki {
 			foreach ($caps as $cap) {
 				$capable = false;
 				switch ($cap) {
+					case 'review_wikis':
+						break;
 					case 'read_wiki':
 						$capable = true;
 						break;
@@ -1465,23 +1524,24 @@ class Wiki {
 							}
 
 							if ($edit_post->post_status == 'auto-draft') {
-								$capable = true;
-							} else if ($current_user->ID == 0) {
+								$capable = $user->ID > 0 && (int) $edit_post->post_author === (int) $user->ID
+									&& $this->can_create_wiki((int) $edit_post->post_parent, $user);
+							} else if ($user->ID == 0) {
 								if (in_array('anyone', $current_privileges)) {
 									$capable = true;
 								}
 							} else {
-								if (in_array('edit_posts', $current_privileges) && current_user_can('edit_posts')) {
+								if (in_array('edit_posts', $current_privileges) && user_can($user, 'edit_posts')) {
 									$capable = true;
-								} else if (in_array('site', $current_privileges) && current_user_can_for_blog($blog_id, 'read')) {
+								} else if (in_array('site', $current_privileges) && user_can($user, 'read')) {
 									$capable = true;
-								} else if (in_array('network', $current_privileges) && is_user_logged_in()) {
+								} else if (in_array('network', $current_privileges) && $user->ID > 0) {
 									$capable = true;
 								} else if (in_array('anyone', $current_privileges)) {
 									$capable = true;
 								}
 							}
-						} else if (current_user_can('edit_posts')) {
+						} else if (user_can($user, 'edit_posts')) {
 							$capable = true;
 						}
 						break;
@@ -1489,14 +1549,14 @@ class Wiki {
 					default:
 
 						if (isset($args[1]) && isset($args[2])) {
-							if (current_user_can(preg_replace('/_wiki/i', '_post', $cap), $args[1], $args[2])) {
+							if (user_can($user, preg_replace('/_wiki/i', '_post', $cap), $args[1], $args[2])) {
 								$capable = true;
 							}
 						} else if (isset($args[1])) {
-							if (current_user_can(preg_replace('/_wiki/i', '_post', $cap), $args[1])) {
+							if (user_can($user, preg_replace('/_wiki/i', '_post', $cap), $args[1])) {
 								$capable = true;
 							}
-						} else if (current_user_can(preg_replace('/_wiki/i', '_post', $cap))) {
+						} else if (user_can($user, preg_replace('/_wiki/i', '_post', $cap))) {
 							$capable = true;
 						}
 						break;
@@ -1525,7 +1585,7 @@ class Wiki {
 		global $wpdb;
 
 		if ( get_option('wiki_version', false) == $this->version )
-			return;
+			return true;
 
 		// Upgrade-/Erstellungsfunktionen für ClassicPress-Datenbanken
 		require_once ABSPATH . 'wp-admin/includes/upgrade.php';
@@ -1549,9 +1609,21 @@ class Wiki {
 				PRIMARY KEY  (ID)
 			) ENGINE=InnoDB $charset_collate;");
 
-		$this->setup_blog();
-
+		$table = $this->db_prefix . 'wiki_subscriptions';
+		$found = $wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $wpdb->esc_like($table)));
+		if ( $found !== $table ) {
+			error_log('PS Wiki: Subscription table setup failed: ' . $wpdb->last_error);
+			return false;
+		}
+		if ( ! $this->setup_blog() ) {
+			return false;
+		}
 		update_option('wiki_version', $this->version);
+		if ( get_option('wiki_version', false) != $this->version ) {
+			error_log('PS Wiki: Could not save the site setup version.');
+			return false;
+		}
+		return true;
 	}
 
 	/**
@@ -1560,11 +1632,26 @@ class Wiki {
 	 * @param int $blog (Optional) Wenn multisite blog_id übergeben wird, ansonsten NULL.
 	 */
 	function setup_blog( $blog_id = NULL ) {
+		$previous_settings = $this->settings;
 		if ( !is_null($blog_id) )
 			switch_to_blog($blog_id);
 		// Administratorberechtigungen festlegen
 		$role = get_role('administrator');
+		if ( ! $role ) {
+			if ( !is_null($blog_id) ) {
+				restore_current_blog();
+			}
+			error_log('PS Wiki: Administrator role is unavailable; site setup will be retried.');
+			return false;
+		}
 		$role->add_cap('edit_wiki_privileges');
+		if ( ! $role->has_cap('edit_wiki_privileges') ) {
+			if ( !is_null($blog_id) ) {
+				restore_current_blog();
+			}
+			error_log('PS Wiki: Could not assign the administrator permission.');
+			return false;
+		}
 
 		// Standardeinstellungen festlegen
 		$default_settings = array(
@@ -1577,10 +1664,12 @@ class Wiki {
 			'autolink_enabled' => 1,
 			'toc_auto' => 0
 		);
+		$default_settings = $this->network->defaults($default_settings);
 
 		// Migriert und löscht den Namen der alten Einstellungsoption, was nicht sehr intuitiv ist
-		if ( $settings = get_option('wiki_default') )
-			delete_option('wiki_default');
+		$old_settings = get_option('wiki_default');
+		if ( $old_settings )
+			$settings = $old_settings;
 		else
 			$settings = get_option('wiki_settings');
 		// Einstellungen zusammenführen
@@ -1589,15 +1678,25 @@ class Wiki {
 		else
 			$settings = $default_settings;
 		// Update settings
-		$this->settings = $settings;
+		$this->settings = $this->network->effective($settings);
 
 		update_option('wiki_settings', $settings);
 		update_option('wiki_flush_rewrites', 1);
+		$success = get_option('wiki_settings') == $settings && (int) get_option('wiki_flush_rewrites') === 1;
+		if ( $success && $old_settings && ! delete_option('wiki_default') && get_option('wiki_default') ) {
+			$success = false;
+			error_log('PS Wiki: Could not remove migrated legacy settings.');
+		}
+		if ( ! $success ) {
+			error_log('PS Wiki: Could not save site settings or the rewrite flag.');
+		}
 
 		if ( !is_null($blog_id) ) {
 			restore_current_blog();
+			$this->settings = $previous_settings;
 			refresh_blog_details($blog_id);
 		}
+		return $success;
 	}
 
 	/**
@@ -1611,11 +1710,11 @@ class Wiki {
 
 		$this->install();	//Wir führen dies hier aus, weil Aktivierungs-Hooks beim Aktualisieren nicht ausgelöst werden - siehe http://wp.mu/8kv
 
+		$this->settings = $this->network->effective((array) get_option('wiki_settings'));
+
 		if ( is_admin() ) {
 			$this->init_admin_pages();
 		}
-
-		$this->settings = get_option('wiki_settings');
 
 		if (preg_match('/mu\-plugin/', $this->plugin_dir) > 0)
 			load_muplugin_textdomain('ps-wiki', dirname(plugin_basename(__FILE__)).'/languages');
@@ -1625,30 +1724,49 @@ class Wiki {
 		Wiki_Features::get_instance()->register_taxonomies();
 
 		$this->register_post_types();
+		$this->reviews->register_post_type();
 
-		if (isset($_REQUEST['action'])) {
-			switch ($_REQUEST['action']) {
-				case 'editpost':
-					// Bearbeiten eines bestehenden Wikis mit dem Frontend-Editor
-					if (wp_verify_nonce($_POST['_wpnonce'], "wiki-editpost_{$_POST['post_ID']}")) {
-						$post_id = $this->edit_post($_POST);
-						wp_redirect(get_permalink($post_id));
-						exit();
-					}
-					break;
+		if ( ! is_admin() && isset($_POST['action'], $_POST['post_type'])
+			&& 'editpost' === $_POST['action'] && 'psource_wiki' === $_POST['post_type'] ) {
+			$post_id = isset($_POST['post_ID']) ? absint($_POST['post_ID']) : 0;
+			if ( ! $post_id || ! isset($_POST['_wpnonce']) || ! is_string($_POST['_wpnonce'])
+				|| ! wp_verify_nonce($_POST['_wpnonce'], 'wiki-editpost_' . $post_id) ) {
+				wp_die(__('Die Bearbeitung konnte nicht überprüft werden. Bitte lade die Seite erneut.', 'ps-wiki'));
 			}
+			$post_id = $this->edit_post($_POST);
+			$redirect = get_permalink($post_id);
+			if ( $this->last_review_id ) {
+				$redirect = add_query_arg('wiki_review', 'submitted', $redirect);
+			}
+			wp_safe_redirect($redirect);
+			exit();
 		}
 
-		if (isset($_REQUEST['subscribe']) && wp_verify_nonce($_REQUEST['_wpnonce'], "wiki-subscribe-wiki_{$_REQUEST['post_id']}")) {
+		if (isset($_REQUEST['subscribe'], $_REQUEST['_wpnonce'], $_REQUEST['post_id'])
+			&& is_string($_REQUEST['_wpnonce']) && is_scalar($_REQUEST['post_id'])
+			&& wp_verify_nonce($_REQUEST['_wpnonce'], "wiki-subscribe-wiki_{$_REQUEST['post_id']}")) {
+			$subscription_post = get_post(absint($_REQUEST['post_id']));
+			if ( ! $subscription_post || 'psource_wiki' !== $subscription_post->post_type || 'publish' !== $subscription_post->post_status
+				|| '' !== $subscription_post->post_password || 'enabled' !== get_post_meta($subscription_post->ID, 'psource_wiki_email_notification', true) ) {
+				wp_die(__('Für diese Wiki-Seite können keine Benachrichtigungen abonniert werden.', 'ps-wiki'));
+			}
 			if (isset($_REQUEST['email'])) {
+				if ( ! is_string($_REQUEST['email']) ) {
+					wp_die(__('Bitte gib eine gültige E-Mail-Adresse ein.', 'ps-wiki'));
+				}
+				$email = sanitize_email(wp_unslash($_REQUEST['email']));
+				if ( ! is_email($email) ) {
+					wp_die(__('Bitte gib eine gültige E-Mail-Adresse ein.', 'ps-wiki'));
+				}
 				if ($wpdb->insert("{$this->db_prefix}wiki_subscriptions",
 					array('blog_id' => $blog_id,
-					'wiki_id' => $_REQUEST['post_id'],
-					'email' => $_REQUEST['email']))) {
-					setcookie('psource_wiki_email', $_REQUEST['email'], time()+3600*24*365, '/');
+					'wiki_id' => absint($_REQUEST['post_id']),
+					'email' => $email))) {
+					setcookie('psource_wiki_email', $email, time()+3600*24*365, '/', '', is_ssl(), true);
 					wp_redirect(get_permalink($_REQUEST['post_id']));
 					exit();
 				}
+				wp_die(__('Das Abonnement konnte nicht gespeichert werden.', 'ps-wiki'));
 			} elseif (is_user_logged_in()) {
 				$result = $wpdb->insert("{$this->db_prefix}wiki_subscriptions", array(
 					'blog_id' => $blog_id,
@@ -1660,14 +1778,22 @@ class Wiki {
 					wp_redirect(get_permalink($_REQUEST['post_id']));
 					exit();
 				}
+				wp_die(__('Das Abonnement konnte nicht gespeichert werden.', 'ps-wiki'));
 			}
 		}
 
 		if (isset($_GET['action']) && $_GET['action'] == 'cancel-wiki-subscription') {
-			if ($wpdb->query("DELETE FROM {$this->db_prefix}wiki_subscriptions WHERE ID = ".intval($_GET['sid']).";")) {
-				wp_redirect(get_option('siteurl'));
-				exit();
+			$sid = isset($_GET['sid']) ? absint($_GET['sid']) : 0;
+			$token = isset($_GET['token']) && is_string($_GET['token']) ? wp_unslash($_GET['token']) : '';
+			if ( ! $sid || ! hash_equals($this->notifications->cancellation_token($sid, $blog_id), $token) ) {
+				wp_die(__('Dieser Abmeldelink ist ungültig.', 'ps-wiki'));
 			}
+			$result = $wpdb->delete("{$this->db_prefix}wiki_subscriptions", array('ID' => $sid, 'blog_id' => $blog_id), array('%d', '%d'));
+			if ( false === $result ) {
+				wp_die(__('Das Abonnement konnte nicht gekündigt werden.', 'ps-wiki'));
+			}
+			wp_safe_redirect(home_url('/'));
+			exit();
 		}
 	}
 
@@ -1721,6 +1847,7 @@ class Wiki {
 				),
 
 				'public' => true,
+				'show_in_rest' => ! function_exists('classicpress_version') && (bool) $this->get_setting('block_editor_enabled', 0),
 				'capability_type' => 'wiki',
 				'hierarchical' => true,
 				'map_meta_cap' => true,
@@ -1829,9 +1956,12 @@ class Wiki {
 		if ( defined('DOING_AJAX') )
 			return;
 
-		if ( $post->post_type == "psource_wiki" && isset( $_POST['psource_wiki_notifications_meta'] ) ) {
+		if ( $post && $post->post_type == "psource_wiki" && isset( $_POST['psource_wiki_notifications_meta'] )
+			&& is_user_logged_in() && current_user_can('edit_post', $post_id)
+			&& isset($_POST['_wpnonce']) && is_string($_POST['_wpnonce'])
+			&& (wp_verify_nonce($_POST['_wpnonce'], 'wiki-editpost_' . $post_id) || wp_verify_nonce($_POST['_wpnonce'], 'update-post_' . $post_id)) ) {
 			$meta = get_post_custom($post_id);
-			$email_notify = isset($_POST['psource_wiki_email_notification']) ? $_POST['psource_wiki_email_notification'] : 0;
+			$email_notify = isset($_POST['psource_wiki_email_notification']) && 'enabled' === $_POST['psource_wiki_email_notification'] ? 'enabled' : 0;
 			update_post_meta($post_id, 'psource_wiki_email_notification', $email_notify);
 			//für jedes andere Plugin, in das man sich einklinken kann
 			do_action( 'psource_wiki_save_notifications_meta', $post_id, $meta );

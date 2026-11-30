@@ -11,7 +11,7 @@ get_header( 'wiki' );
                 <h1 class="entry-title"><?php the_title(); ?></h1>
 
                 <div class="psource_wiki psource_wiki_single">
-                    <?php _e('Die gesuchte Wiki-Seite existiert nicht. Fühle Dich frei, sie selbst zu erstellen.', 'ps-wiki'); ?>
+                    <?php _e('Die gesuchte Wiki-Seite existiert nicht.', 'ps-wiki'); ?>
                     <div class="psource_wiki_tabs psource_wiki_tabs_top"><div class="psource_wiki_clear"></div></div>
                 </div>
                 <?php

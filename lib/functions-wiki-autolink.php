@@ -7,24 +7,23 @@
  */
 function ps_wiki_autolink_titles($content) {
     if (!is_singular('psource_wiki')) return $content;
-    static $wiki_titles = null;
-    if ($wiki_titles === null) {
-        $wiki_titles = array();
-        $posts = get_posts(array(
-            'post_type' => 'psource_wiki',
-            'post_status' => 'publish',
-            'numberposts' => -1,
-            'fields' => array('ID', 'post_title')
-        ));
-        foreach ($posts as $post) {
-            $wiki_titles[mb_strtolower($post->post_title)] = $post->ID;
-        }
-    }
-    return preg_replace_callback('/\[\[([^\]|]+)(\|([^\]]+))?\]\]/', function($matches) use ($wiki_titles) {
+    static $wiki_titles = array();
+    return preg_replace_callback('/\[\[([^\]|]+)(\|([^\]]+))?\]\]/', function($matches) use (&$wiki_titles) {
         $title = trim($matches[1]);
         $label = isset($matches[3]) && $matches[3] !== '' ? $matches[3] : $title;
-        $key = mb_strtolower($title);
-        if (isset($wiki_titles[$key])) {
+        $key = get_current_blog_id() . ':' . mb_strtolower($title);
+        if (!array_key_exists($key, $wiki_titles)) {
+            $posts = get_posts(array(
+                'post_type' => 'psource_wiki',
+                'post_status' => 'publish',
+                'title' => $title,
+                'numberposts' => 1,
+                'fields' => 'ids',
+                'no_found_rows' => true,
+            ));
+            $wiki_titles[$key] = $posts ? $posts[0] : 0;
+        }
+        if ($wiki_titles[$key]) {
             $url = get_permalink($wiki_titles[$key]);
             return '<a href="' . esc_url($url) . '" class="ps-wiki-autolink">' . esc_html($label) . '</a>';
         } else {

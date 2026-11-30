@@ -44,6 +44,7 @@ class Wiki_Features {
 		$slug = $this->wiki->settings['slug'] . '/' . $this->wiki->slug_categories;
 		register_taxonomy('psource_wiki_category', 'psource_wiki', array(
 			'hierarchical' => true,
+			'show_in_rest' => ! function_exists('classicpress_version') && (bool) $this->wiki->get_setting('block_editor_enabled', 0),
 			'rewrite' => array(
 				'slug' => $slug,
 				'with_front' => false
@@ -74,6 +75,7 @@ class Wiki_Features {
 		$slug = $this->wiki->settings['slug'] . '/' . $this->wiki->slug_tags;
 
 		register_taxonomy('psource_wiki_tag', 'psource_wiki', array(
+			'show_in_rest' => ! function_exists('classicpress_version') && (bool) $this->wiki->get_setting('block_editor_enabled', 0),
 			'rewrite' => array(
 				'slug' => $slug,
 				'with_front' => false
@@ -195,7 +197,7 @@ class Wiki_Features {
 	 * @param object $post
 	 */
 	public function add_meta_boxes( $post ) {
-		if ( $post->post_author == wp_get_current_user()->ID || current_user_can('edit_posts') ) {
+		if ( current_user_can('edit_wiki_privileges') && current_user_can('edit_post', $post->ID) ) {
 			add_meta_box('psource-wiki-privileges', __('Wiki-Berechtigungen', 'ps-wiki'), array(&$this, 'privileges_meta_box'), 'psource_wiki', 'side');
 		}
 	}
@@ -263,9 +265,17 @@ class Wiki_Features {
 			do_action('psource_wiki_save_taxonomy_category', $post_id, $wiki_category);
 		}
 
-		if ( get_post_type($post_id) == "psource_wiki" && isset($_POST['psource_wiki_privileges']) ) {
+		if ( get_post_type($post_id) == "psource_wiki" && isset($_POST['psource_wiki_privileges_meta'])
+			&& current_user_can('edit_wiki_privileges') && current_user_can('edit_post', $post_id)
+			&& isset($_POST['_wpnonce']) && is_string($_POST['_wpnonce']) && (
+				wp_verify_nonce($_POST['_wpnonce'], 'wiki-editpost_' . $post_id)
+				|| wp_verify_nonce($_POST['_wpnonce'], 'update-post_' . $post_id)
+			) ) {
+			$allowed = array('anyone', 'network', 'site', 'edit_posts');
+			$posted = isset($_POST['psource_wiki_privileges']) && is_array($_POST['psource_wiki_privileges']) ? wp_unslash($_POST['psource_wiki_privileges']) : array();
+			$privileges = array_values(array_intersect($allowed, array_filter($posted, 'is_string')));
 			$meta = get_post_custom($post_id);
-			update_post_meta($post_id, 'psource_wiki_privileges', $_POST['psource_wiki_privileges']);
+			update_post_meta($post_id, 'psource_wiki_privileges', $privileges);
 			//für jedes andere Plugin, in das man sich einklinken kann
 			do_action( 'psource_wiki_save_privileges_meta', $post_id, $meta );
 		}
@@ -306,7 +316,7 @@ class Wiki_Features {
 		$content .= '<label for="wiki-tags">'.__('Tags:', 'ps-wiki').'</label>';
 		$content .= '</td>';
 		$content .= '<td id="wiki-tags-td">';
-		$content .= '<input type="text" id="psource_wiki-tags" name="psource_wiki_tags" style="width: 100%;" value="'. implode( ', ', $wiki_tags ).'" />';
+		$content .= '<input type="text" id="psource_wiki-tags" name="psource_wiki_tags" style="width: 100%;" value="'. esc_attr(implode( ', ', $wiki_tags )).'" />';
 		$content .= '</td></tr></table>';
 
 		if ( $echo ) {
