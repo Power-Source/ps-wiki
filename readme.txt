@@ -5,7 +5,7 @@ Requires at least: 5.0
 Requires CP: 1.4
 Tested up to: 7.1
 ClassicPress: 2.7.2
-Stable tag: 1.0.5
+Stable tag: 1.0.6
 Requires PHP: 8.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -97,7 +97,7 @@ Mit PS Wiki entscheidest Du selbst, wie Deine Community Inhalte erstellt, organi
 
 == ChangeLog ==
 
-= Unveröffentlicht =
+= 1.0.6 =
 * Fix: Abo-Abfragen und Abmeldelinks abgesichert; alte unsignierte Abmeldelinks sind nicht mehr gültig.
 * Fix: Wiki-Berechtigungen und Benachrichtigungseinstellungen beim Speichern überprüfen.
 * Fix: Frontend-Bearbeitung erhält den bestehenden Status, prüft Konflikte und meldet Speicherfehler.
